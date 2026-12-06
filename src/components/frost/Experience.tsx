@@ -2,10 +2,16 @@
 
 import Lenis from "lenis";
 import { useEffect, useRef, useState } from "react";
+import { loaderPaths, UNIT, VIEW } from "./cup";
 import { SECTION_COUNT, Stage } from "./Stage";
 
 const NAME = "Zeezty";
 const MIN_LOAD = 1.5; // seconds: long enough to read the cup filling
+const LOADER_PX = 220; // size of the loader drawing
+const TILT = 14; // degrees the drawing tips when loading is done; the model takes over at this angle
+const TILT_MS = 520;
+const FADE_MS = 420;
+const PATHS = loaderPaths();
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -20,45 +26,56 @@ const MENU = [
   { name: "Cream Frost", note: "Cream blended with ice.", token: "--cyan" },
 ];
 
-function Loader({ fillRef, pctRef, out }: { fillRef: React.Ref<SVGGElement>; pctRef: React.Ref<HTMLSpanElement>; out: boolean }) {
-  // a clear cup with a heaped top, drawn in one line
-  const body = "M13 38 H59 L53 124 Q53 127 50 127 H22 Q19 127 19 124 Z";
-  const mound = "M11 38 Q14 14 36 12 Q58 14 61 38";
+type Phase = "load" | "tilt" | "out";
+
+function Loader({ fillRef, pctRef, phase }: { fillRef: React.Ref<SVGGElement>; pctRef: React.Ref<HTMLSpanElement>; phase: Phase }) {
+  // the cup drawn from the same shape as the model, so one turns into the other
+  const w = PATHS.strawWidth;
   return (
-    <div aria-hidden data-out={out || undefined} className="loader fixed inset-0 z-50 grid place-items-center bg-cyan">
-      <div className="flex flex-col items-center gap-7">
-        <svg className="loader-cup" width="72" height="132" viewBox="0 0 72 132" fill="none">
-          <defs>
-            <clipPath id="cup-clip">
-              <path d={body} />
-            </clipPath>
-          </defs>
-          <g clipPath="url(#cup-clip)">
-            <g ref={fillRef} style={{ transform: "translateY(127px)" }}>
-              <path
-                className="[animation:wave_1.6s_linear_infinite] [transform-box:fill-box]"
-                d="M0 6 Q18 0 36 6 T72 6 T108 6 T144 6 V140 H0 Z"
-                fill="var(--white)"
+    <div aria-hidden data-phase={phase} className="loader fixed left-0 top-0 z-50 grid h-lvh w-screen place-items-center bg-cyan">
+      <svg
+        className="loader-cup"
+        width={LOADER_PX}
+        height={LOADER_PX}
+        viewBox={PATHS.viewBox}
+        fill="none"
+        style={{ ["--tilt" as string]: `${TILT}deg` }}
+      >
+        <defs>
+          <clipPath id="cup-clip">
+            <path d={PATHS.body} />
+          </clipPath>
+        </defs>
+        <path d={PATHS.straw} stroke="var(--white)" strokeWidth={w} strokeLinecap="round" />
+        <g clipPath="url(#cup-clip)">
+          <g ref={fillRef} style={{ transform: `translateY(${PATHS.fillBottom}px)` }}>
+            <path
+              className="[animation:wave_1.6s_linear_infinite] [transform-box:fill-box]"
+              d="M-40 4 Q-30 0 -20 4 T0 4 T20 4 T40 4 T60 4 T80 4 T100 4 T120 4 V90 H-40 Z"
+              fill="var(--white)"
+            />
+            {[-6, 4, 10, -1].map((x, i) => (
+              <circle
+                key={i}
+                cx={x}
+                cy={60}
+                r={1.1 + (i % 2) * 0.6}
+                fill="var(--cyan)"
+                style={{ animation: `bubble ${1.6 + i * 0.35}s ${i * 0.4}s ease-in infinite` }}
               />
-              {[24, 38, 48, 32].map((x, i) => (
-                <circle
-                  key={i}
-                  cx={x}
-                  cy={122}
-                  r={1.6 + (i % 2)}
-                  fill="var(--cyan)"
-                  style={{ animation: `bubble ${1.6 + i * 0.35}s ${i * 0.4}s ease-in infinite` }}
-                />
-              ))}
-            </g>
+            ))}
           </g>
-          <path d={body} stroke="var(--white)" strokeWidth="3" strokeLinejoin="round" />
-          <path d={mound} stroke="var(--white)" strokeWidth="3" strokeLinecap="round" />
-        </svg>
-        <span ref={pctRef} className="num font-mono text-sm text-white">
-          0
-        </span>
-      </div>
+        </g>
+        <path d={PATHS.body} stroke="var(--white)" strokeWidth="2.4" strokeLinejoin="round" />
+        <path d={PATHS.mound} stroke="var(--white)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      <span
+        ref={pctRef}
+        className="loader-pct num absolute left-1/2 top-1/2 -translate-x-1/2 font-mono text-sm text-white"
+        style={{ marginTop: LOADER_PX * 0.42 }}
+      >
+        0
+      </span>
     </div>
   );
 }
@@ -69,7 +86,7 @@ export default function Experience() {
   const pctRef = useRef<HTMLSpanElement>(null);
   const heroRef = useRef<HTMLElement>(null);
   const headerRef = useRef<HTMLElement>(null);
-  const [loaderOut, setLoaderOut] = useState(false);
+  const [phase, setPhase] = useState<Phase>("load");
 
   useEffect(() => {
     const canvas = canvasRef.current!;
@@ -97,11 +114,15 @@ export default function Experience() {
     let lastTick = t0;
     let loadRaf = 0;
     let finishing = false;
+    // done: the drawing tips over, fades off the model sitting under it, then the model hops into the ice
     const finish = () => {
       if (finishing) return;
       finishing = true;
-      setLoaderOut(true);
-      timers.push(window.setTimeout(() => (stage ? stage.drop() : land()), reducedMotion ? 0 : 380));
+      setPhase("tilt");
+      const tilt = reducedMotion ? 0 : TILT_MS;
+      const fade = reducedMotion ? 0 : FADE_MS;
+      timers.push(window.setTimeout(() => setPhase("out"), tilt));
+      timers.push(window.setTimeout(() => (stage ? stage.drop() : land()), tilt + fade));
     };
     const tick = () => {
       const now = performance.now();
@@ -111,7 +132,8 @@ export default function Experience() {
       // steady fill toward what has really loaded, by the clock
       const goal = Math.min(target, cap);
       shown = Math.min(goal, shown + dt * (goal >= 1 ? 1.6 : 0.9));
-      if (fillRef.current) fillRef.current.style.transform = `translateY(${127 - shown * 95}px)`;
+      const y = PATHS.fillBottom - shown * (PATHS.fillBottom - PATHS.fillTop + 4);
+      if (fillRef.current) fillRef.current.style.transform = `translateY(${y}px)`;
       if (pctRef.current) pctRef.current.textContent = String(Math.round(shown * 100));
       if (shown >= 1) finish();
       else loadRaf = requestAnimationFrame(tick);
@@ -133,6 +155,7 @@ export default function Experience() {
             colors: { white: css("--white"), frost: css("--frost"), pink: css("--pink"), cyan: css("--cyan"), deep: css("--deep") },
             onImpact: land,
           });
+          stage.setHandoff((LOADER_PX / VIEW) * UNIT, (TILT * Math.PI) / 180);
           target = 0.7;
           await stage.prepare();
           if (disposed) return;
@@ -185,7 +208,7 @@ export default function Experience() {
   return (
     <>
       {/* stays in the page once faded: removing it mid-fall forces a heavy redraw */}
-      <Loader fillRef={fillRef} pctRef={pctRef} out={loaderOut} />
+      <Loader fillRef={fillRef} pctRef={pctRef} phase={phase} />
 
       <canvas ref={canvasRef} aria-hidden className="fixed inset-0 h-lvh w-screen" />
 
@@ -205,7 +228,7 @@ export default function Experience() {
           <div className="mx-auto w-full max-w-7xl">
             <h1
               aria-label={NAME}
-              className="flex overflow-hidden font-display text-[clamp(5.5rem,24vw,21rem)] font-extrabold leading-[0.86] tracking-[-0.055em] text-ink"
+              className="flex overflow-hidden font-display text-[clamp(5rem,17vw,15rem)] font-extrabold leading-[0.86] tracking-[-0.055em] text-ink"
             >
               {NAME.split("").map((ch, i) => (
                 <span key={i} aria-hidden className="rise" style={{ ["--d" as string]: `${120 + i * 55}ms` }}>

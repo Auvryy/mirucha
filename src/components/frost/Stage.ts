@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { bgFrag, bgVert } from "./shaders";
+import { BOTTOM, CUP_SCALE, H, PIVOT, R_BOT, R_TOP, rAt, STRAW, strawAt, TOP, moundY } from "./cup";
+import { bgFrag, bgVert, matteFrag } from "./shaders";
 import { condensationMaps, iceGeometry, iceMaps, studioScene } from "./studio";
 
 /**
@@ -10,44 +11,34 @@ import { condensationMaps, iceGeometry, iceMaps, studioScene } from "./studio";
 type Pose = { x: number; y: number; rx: number; ry: number; rz: number; s: number; focus: [number, number]; focusR: number };
 
 const WIDE: Pose[] = [
-  { x: 0.26, y: -0.33, rx: 0.14, ry: -0.25, rz: -0.04, s: 1, focus: [0.64, 0.36], focusR: 0.55 },
-  { x: 0.44, y: -0.04, rx: 0.16, ry: 0.7, rz: 0.08, s: 1.1, focus: [0.7, 0.5], focusR: 0.55 },
-  { x: -0.44, y: -0.06, rx: 0.14, ry: 2.5, rz: -0.1, s: 1.05, focus: [0.3, 0.45], focusR: 0.55 },
-  { x: 0, y: -0.16, rx: 0.1, ry: 6.03, rz: 0, s: 1.15, focus: [0.5, 0.45], focusR: 0.7 },
+  { x: 0.5, y: -0.3, rx: 0.12, ry: -0.25, rz: -0.05, s: 1.45, focus: [0.74, 0.45], focusR: 0.6 },
+  { x: 0.44, y: -0.2, rx: 0.16, ry: 0.7, rz: 0.08, s: 1.24, focus: [0.72, 0.5], focusR: 0.55 },
+  { x: -0.44, y: -0.2, rx: 0.14, ry: 2.5, rz: -0.1, s: 1.22, focus: [0.28, 0.45], focusR: 0.55 },
+  { x: 0, y: -0.34, rx: 0.1, ry: 6.03, rz: 0, s: 1.24, focus: [0.5, 0.45], focusR: 0.7 },
 ];
 
 // tall screens: text sits on top, the cup below it
 const TALL: Pose[] = [
-  { x: 0.08, y: -0.48, rx: 0.14, ry: -0.25, rz: -0.04, s: 0.74, focus: [0.55, 0.3], focusR: 0.45 },
-  { x: 0.04, y: -0.4, rx: 0.16, ry: 0.7, rz: 0.06, s: 0.78, focus: [0.55, 0.3], focusR: 0.42 },
-  { x: -0.04, y: -0.4, rx: 0.14, ry: 2.5, rz: -0.08, s: 0.78, focus: [0.45, 0.3], focusR: 0.42 },
-  { x: 0, y: -0.3, rx: 0.1, ry: 6.03, rz: 0, s: 0.88, focus: [0.5, 0.4], focusR: 0.5 },
+  { x: 0.04, y: -0.5, rx: 0.12, ry: -0.25, rz: -0.05, s: 0.95, focus: [0.55, 0.3], focusR: 0.45 },
+  { x: 0.04, y: -0.56, rx: 0.16, ry: 0.7, rz: 0.06, s: 0.78, focus: [0.55, 0.3], focusR: 0.42 },
+  { x: -0.04, y: -0.56, rx: 0.14, ry: 2.5, rz: -0.08, s: 0.78, focus: [0.45, 0.3], focusR: 0.42 },
+  { x: 0, y: -0.46, rx: 0.1, ry: 6.03, rz: 0, s: 0.88, focus: [0.5, 0.4], focusR: 0.5 },
 ];
 
 export const SECTION_COUNT = WIDE.length;
-
-// the cup, before scaling: a 16 oz clear cup, origin halfway up
-const H = 3;
-const R_TOP = 1.05;
-const R_BOT = 0.72;
-const TOP = H / 2;
-const BOTTOM = -H / 2;
-const rAt = (y: number) => R_BOT + (R_TOP - R_BOT) * ((y - BOTTOM) / H);
-const MOUND_H = 0.8;
-const CUP_SCALE = 0.72;
 
 const CAM_Z = 10;
 const FOV = 34;
 const HALF_H = CAM_Z * Math.tan(THREE.MathUtils.degToRad(FOV / 2));
 
-const ICE = 27;
+const ICE = 56; // a pool: the heap uses as many as the screen needs
 const SHARDS = 44;
 const CRUMBS = 520;
-const DROP_TIME = 0.85; // seconds of free fall
+const G = 22; // gravity, scene units per second squared
+const HOP = 3.6; // upward speed as the cup leaves the loader
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 const smoother = (f: number) => f * f * f * (f * (f * 6 - 15) + 10);
-const easeOut3 = (t: number) => 1 - (1 - t) ** 3;
 /** frame-rate independent ease toward a target */
 const damp = (a: number, b: number, lambda: number, dt: number) => a + (b - a) * (1 - Math.exp(-lambda * dt));
 /** raw screen colour for the background shader */
@@ -76,9 +67,12 @@ export type StageOptions = {
 };
 
 type Ice = {
-  mesh: THREE.Mesh;
+  shape: number; // which melt shape (one instanced mesh per shape)
+  shown: boolean;
   row: number;
   base: THREE.Vector3; // scale on a wide screen
+  scale: THREE.Vector3; // scale on this screen
+  core: THREE.Vector3; // the cloudy core's shape
   home: THREE.Vector3;
   homeRot: THREE.Euler;
   off: THREE.Vector3;
@@ -183,11 +177,36 @@ function drawCrumbs(pink: string) {
   return tex;
 }
 
+/** A paper straw: white with a pink spiral. */
+function drawStraw(pink: string) {
+  const cv = document.createElement("canvas");
+  cv.width = 128;
+  cv.height = 256;
+  const g = cv.getContext("2d")!;
+  g.fillStyle = "#ffffff";
+  g.fillRect(0, 0, 128, 256);
+  g.fillStyle = pink;
+  for (let y = -256; y < 512; y += 64) {
+    g.beginPath();
+    g.moveTo(0, y);
+    g.lineTo(128, y + 128);
+    g.lineTo(128, y + 152);
+    g.lineTo(0, y + 24);
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 5);
+  tex.anisotropy = 8;
+  return tex;
+}
+
 /** The shop sticker on the front of the cup. Everything else stays clear. */
 function drawSticker(opts: StageOptions, bandH: number) {
   const cv = document.createElement("canvas");
   cv.width = 2048;
-  cv.height = Math.round((2048 * bandH) / (Math.PI * 2 * rAt(0.1)));
+  cv.height = Math.round((2048 * bandH) / (Math.PI * 2 * rAt(1.1)));
   const g = cv.getContext("2d")!;
   const W = cv.width;
   const Hh = cv.height;
@@ -235,11 +254,20 @@ export class Stage {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 100);
   private bg: THREE.ShaderMaterial;
+  // everything is drawn here first, then finished on screen with a matte grade.
+  // 8-bit sRGB keeps the darks smooth at a quarter of the cost of float; edges are smoothed in the matte pass
+  private target = new THREE.WebGLRenderTarget(1, 1, { colorSpace: THREE.SRGBColorSpace });
+  private matte: THREE.ShaderMaterial;
+  private matteScene = new THREE.Scene();
+  private matteCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private holder = new THREE.Group(); // posed by scroll
   private cup = new THREE.Group(); // the model
   private textures: THREE.Texture[] = [];
   private ice: Ice[] = [];
   private iceGroup = new THREE.Group();
+  // every cube of one shape is drawn in one call: dozens of separate cubes made the hero slow
+  private iceNear: THREE.InstancedMesh[] = [];
+  private iceCores?: THREE.InstancedMesh;
   private shards: Shard[] = [];
   private shardMesh: THREE.InstancedMesh;
   private dummy = new THREE.Object3D();
@@ -260,24 +288,31 @@ export class Stage {
   private ready = false; // shaders compiled; no drawing before that
   private warming = false; // warm-up frame: draw the cup where it will land
   private ro: ResizeObserver;
+  private cssH = 1;
 
-  // intro: -1 = waiting above the view, then seconds since the drop began (by the clock)
-  private dropT = -1;
-  private dropStart = 0;
+  // intro: the cup waits exactly under the loader drawing, hops out of it and falls into the ice
+  private phase: "wait" | "fly" | "landed" = "wait";
+  private handoff = { px: 27.5, tilt: 0 }; // css px per cup unit in the drawing, its tilt (radians, clockwise)
+  private flyStart = 0;
+  private flyS0 = 0.2;
   private impactAt = -1;
-  private cur = { x: 0, y: 3, rx: 0, ry: 0, rz: 0, s: 1, fx: 0.64, fy: 0.36, fr: 0.6, glow: 0 };
+  private impactSpeed = 0;
+  private settle = 0; // 0 until landed, then 1: pointer and float fade in
+  private cur = { x: 0, y: 0, rx: 0, ry: 0, rz: 0, s: 1, fx: 0.64, fy: 0.36, fr: 0.6, glow: 0 };
+  // damped springs on top of the pose: how the cup rocks after it hits the ice
+  private spring = { y: 0, vy: 0, rx: 0, vrx: 0, rz: 0, vrz: 0 };
 
   constructor(
     private canvas: HTMLCanvasElement,
     private opts: StageOptions,
   ) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-    this.renderer.toneMapping = THREE.NeutralToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    // no antialias on the canvas: the matte pass smooths edges and does the tone mapping
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+    this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     // the refraction pass (ice, the clear cup) is the heaviest: render what it sees at half size
-    this.renderer.transmissionResolutionScale = 0.5;
+    this.renderer.transmissionResolutionScale = 0.4;
 
 
     this.camera.position.set(0, 0, CAM_Z);
@@ -303,6 +338,23 @@ export class Stage {
         uPink: { value: rawVec(c.pink) },
       },
     });
+    this.matte = new THREE.ShaderMaterial({
+      vertexShader: bgVert,
+      fragmentShader: matteFrag,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+      uniforms: {
+        tScene: { value: this.target.texture },
+        uRes: { value: new THREE.Vector2(1, 1) },
+        uTime: { value: 0 },
+        uPaper: { value: rawVec(c.frost) },
+      },
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.matte);
+    quad.frustumCulled = false;
+    this.matteScene.add(quad);
+
     const bg = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.bg);
     bg.frustumCulled = false;
     bg.renderOrder = -100;
@@ -327,7 +379,6 @@ export class Stage {
 
     this.holder.add(this.cup);
     this.scene.add(this.holder);
-    this.holder.position.y = HALF_H + 5; // out of view until it drops
     this.scene.add(this.iceGroup);
 
     this.shardMesh = new THREE.InstancedMesh(
@@ -416,7 +467,7 @@ export class Stage {
     const rm = R_TOP * 1.0;
     for (let k = 0; k <= 24; k++) {
       const r = rm * (1 - k / 24);
-      const y = TOP - 0.02 + MOUND_H * Math.pow(1 - (r / rm) ** 2, 0.75);
+      const y = moundY(r);
       mpts.push(new THREE.Vector2(r, y));
     }
     const moundGeo = new THREE.LatheGeometry(mpts, 96);
@@ -446,7 +497,7 @@ export class Stage {
     for (let i = 0; i < CRUMBS; i++) {
       const a = rand() * Math.PI * 2;
       const r = Math.sqrt(rand()) * rm * 0.98;
-      const y = TOP - 0.02 + MOUND_H * Math.pow(1 - (r / rm) ** 2, 0.75);
+      const y = moundY(r);
       this.dummy.position.set(Math.cos(a) * r, y + 0.015, Math.sin(a) * r);
       this.dummy.rotation.set(rand() * 3, rand() * 3, rand() * 3);
       this.dummy.scale.set(0.6 + rand() * 1.4, 0.5 + rand(), 0.6 + rand() * 1.2);
@@ -458,8 +509,8 @@ export class Stage {
     crumbs.castShadow = true;
 
     // the sticker, a thin band just outside the cup wall
-    const y0 = -0.42;
-    const y1 = 0.62;
+    const y0 = 0.8; // just under the rim, so it shows above the ice
+    const y1 = 1.4;
     const band = new THREE.Mesh(
       new THREE.CylinderGeometry(rAt(y1) * 1.004, rAt(y0) * 1.004, y1 - y0, 96, 1, true, -Math.PI),
       new THREE.MeshPhysicalMaterial({
@@ -474,9 +525,31 @@ export class Stage {
     band.position.y = (y0 + y1) / 2;
     band.renderOrder = 3;
 
-    this.cup.add(drink, mound, crumbs, shell, band);
+    // a wide paper straw, pushed down through the crumbs into the drink
+    const strawMat = new THREE.MeshPhysicalMaterial({
+      map: keep(drawStraw(c.pink)),
+      roughness: 0.38,
+      clearcoat: 0.5,
+      clearcoatRoughness: 0.3,
+    });
+    const straw = new THREE.Group();
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(STRAW.r, STRAW.r, STRAW.len, 40, 1, true), strawMat);
+    tube.castShadow = true;
+    const inside = new THREE.Mesh(
+      new THREE.CylinderGeometry(STRAW.r * 0.84, STRAW.r * 0.84, STRAW.len, 40, 1, true),
+      new THREE.MeshStandardMaterial({ color: new THREE.Color(c.pink).multiplyScalar(0.55), roughness: 0.6, side: THREE.BackSide }),
+    );
+    const rim = new THREE.Mesh(new THREE.RingGeometry(STRAW.r * 0.84, STRAW.r, 40), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 }));
+    rim.rotation.x = -Math.PI / 2;
+    rim.position.y = STRAW.len / 2;
+    straw.add(tube, inside, rim);
+    const mid = strawAt(STRAW.len / 2);
+    straw.position.set(mid.x, mid.y, mid.z);
+    straw.rotation.z = -STRAW.tilt;
+
+    this.cup.add(drink, mound, crumbs, shell, band, straw);
     this.cup.scale.setScalar(CUP_SCALE);
-    this.cup.position.y = -0.25 * CUP_SCALE; // turn round the middle of the whole thing
+    this.cup.position.y = -PIVOT * CUP_SCALE; // turn round the middle of the whole thing
   }
 
   private makeIce() {
@@ -491,31 +564,40 @@ export class Stage {
       bumpMap: maps.bump,
       bumpScale: 3,
       ior: 1.31,
-      dispersion: 0.2,
       specularIntensity: 1,
       attenuationColor: new THREE.Color("#e2f2ff"),
       attenuationDistance: 6,
     });
-    // a cloudy core, like ice from a real freezer
-    const coreMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.22, depthWrite: false });
-    const coreGeo = new THREE.IcosahedronGeometry(0.26, 2);
-    const rand = seeded(41);
     const shapes = Array.from({ length: 6 }, (_, i) => iceGeometry(i * 3.7)); // a few melt shapes, shared
+    const perShape = Math.ceil(ICE / shapes.length);
+    const instanced = (geo: THREE.BufferGeometry, m: THREE.Material, n: number) => {
+      const im = new THREE.InstancedMesh(geo, m, n);
+      im.frustumCulled = false; // they move about; the group is always in view
+      im.receiveShadow = true;
+      im.count = 0;
+      this.iceGroup.add(im);
+      return im;
+    };
+    this.iceNear = shapes.map((g) => instanced(g, mat, perShape));
+    // a cloudy core, like ice from a real freezer
+    this.iceCores = instanced(
+      new THREE.IcosahedronGeometry(0.26, 2),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.22, depthWrite: false }),
+      ICE,
+    );
+    this.iceCores.receiveShadow = false;
+    this.iceCores.renderOrder = 4;
+    const rand = seeded(41);
     for (let i = 0; i < ICE; i++) {
-      const mesh = new THREE.Mesh(shapes[i % shapes.length], mat);
       const size = 0.72 + rand() * 0.32;
       const base = new THREE.Vector3(size, size * (0.85 + rand() * 0.2), size * (0.9 + rand() * 0.15));
-      mesh.scale.copy(base);
-      mesh.receiveShadow = true;
-      const core = new THREE.Mesh(coreGeo, coreMat);
-      core.scale.set(1 + rand() * 0.4, 0.7 + rand() * 0.4, 1);
-      core.renderOrder = 4;
-      mesh.add(core);
-      this.iceGroup.add(mesh);
       this.ice.push({
-        mesh,
-        row: i % 3,
+        shape: i % shapes.length,
+        shown: false,
+        row: 0,
         base,
+        scale: base.clone(),
+        core: new THREE.Vector3(1 + rand() * 0.4, 0.7 + rand() * 0.4, 1),
         home: new THREE.Vector3(),
         homeRot: new THREE.Euler(rand() * 0.9 - 0.45, rand() * 1.6, rand() * 0.6 - 0.3),
         off: new THREE.Vector3(),
@@ -526,33 +608,53 @@ export class Stage {
     }
   }
 
-  /** A bed of ice along the bottom of the view, three rows deep, with room for the cup. */
+  /**
+   * A heap of ice along the bottom of the view, four rows deep, rising round the cup
+   * so the lower part of the cup sits buried in it. Laid out as seen on screen, then
+   * pushed back to each row's depth.
+   */
   private layIce() {
-    const span = this.halfW + 0.7;
     const hero = this.poses[0];
+    const cs = CUP_SCALE * hero.s;
     const cupX = hero.x * this.halfW;
-    const cupBottom = hero.y * HALF_H + (BOTTOM - 0.25) * CUP_SCALE * hero.s;
-    // narrow screens get smaller cubes, so the bed still reads as separate pieces
-    const fit = this.halfW < HALF_H * 0.85 ? 0.58 : 1;
-    const rows = [
-      { y: -HALF_H + 0.95 * fit, z: -1.5 },
-      { y: -HALF_H + 0.6 * fit, z: -0.2 },
-      { y: -HALF_H + 0.25 * fit, z: 1.3 },
+    const bottom = hero.y * HALF_H + (BOTTOM - PIVOT) * cs;
+    const cover = bottom + H * cs * 0.75; // the cup sits almost buried in the ice // the ice in front reaches this high
+    const cupR = R_TOP * cs;
+    const fit = this.halfW < HALF_H * 0.85 ? 0.6 : 1; // smaller cubes on narrow screens
+    const low = -HALF_H + 0.5 * fit;
+    const reach = cupR * 2.2 + 0.8 * fit;
+    const top = (x: number) => low + (cover - low) * Math.exp(-(((x - cupX) / reach) ** 2));
+    // front rows first, so a very wide screen runs out of cubes at the back
+    // (no row behind the cup: it was hardly seen and cost a tenth of the frame)
+    type Row = { z: number; dy: number; gap: number; size: number; clear?: boolean; fill?: boolean };
+    const rows: Row[] = [
+      { z: 2.8, dy: -0.9, gap: 1.0, size: 0.92 },
+      { z: 1.75, dy: -0.52, gap: 0.92, size: 1 },
+      { z: 2.3, dy: -2.0, gap: 0.95, size: 1, fill: true }, // fills under the raised ice in front of the cup
+      { z: 0, dy: -0.25, gap: 0.95, size: 1, clear: true },
     ];
-    const perRow = Math.ceil(this.ice.length / 3);
-    this.ice.forEach((c, i) => {
-      const row = rows[c.row];
-      const n = Math.floor(i / 3);
-      const t = (n + (c.row === 1 ? 0.5 : c.row === 2 ? 0.25 : 0)) / (perRow - 1);
-      const x = -span + t * span * 2 + Math.sin(i * 12.9) * 0.18;
-      let y = row.y + Math.sin(i * 4.1) * 0.12;
-      // the middle row makes room: cubes under the cup sit below its base
-      if (c.row === 1 && Math.abs(x - cupX) < 1.1 * fit) y = Math.min(y, cupBottom - 0.45 * fit);
-      // the front row dips in front of the cup, so only its base is hidden
-      if (c.row === 2 && Math.abs(x - cupX) < 0.9 * fit) y = Math.min(y, cupBottom - 0.1 * fit);
-      c.home.set(x, y, row.z);
-      c.mesh.scale.copy(c.base).multiplyScalar(fit);
+    const rand = seeded(7);
+    const widen = Math.max(1, this.halfW / 5.5);
+    let i = 0;
+    rows.forEach((row, r) => {
+      const depth = (CAM_Z - row.z) / CAM_Z;
+      const step = row.gap * fit * widen;
+      const span = this.halfW + step;
+      const n = Math.round((span * 2) / step) + 1;
+      for (let k = 0; k < n && i < this.ice.length; k++) {
+        const x = -span + k * step + (r % 2 ? step / 2 : 0) + (rand() - 0.5) * 0.16 * fit;
+        const jitter = (rand() - 0.5) * 0.14 * fit;
+        // the row level with the cup leaves room for it
+        if (row.clear && Math.abs(x - cupX) < cupR + 0.42 * fit) continue;
+        if (row.fill && Math.abs(x - cupX) > reach) continue;
+        const c = this.ice[i++];
+        c.row = r;
+        c.shown = true;
+        c.home.set(x * depth, (top(x) + row.dy * fit + jitter) * depth, row.z);
+        c.scale.copy(c.base).multiplyScalar(fit * row.size);
+      }
     });
+    for (; i < this.ice.length; i++) this.ice[i].shown = false;
   }
 
   private resize() {
@@ -565,6 +667,9 @@ export class Stage {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.halfW = HALF_H * (w / h);
+    this.cssH = h;
+    this.target.setSize(Math.round(w * dpr), Math.round(h * dpr));
+    this.matte.uniforms.uRes.value.set(w * dpr, h * dpr);
     this.poses = w / h < 0.85 ? TALL : WIDE;
     this.bg.uniforms.uRes.value.set(w * dpr, h * dpr);
     this.bg.uniforms.uCell.value = (w / h < 0.85 ? 6 : 7.5) * dpr;
@@ -643,17 +748,32 @@ export class Stage {
     this.raf = requestAnimationFrame(this.frame);
   }
 
-  /** Let the cup fall into the ice. */
+  /**
+   * Where the loader drawing is: css px per cup unit, and its tilt (radians, clockwise
+   * on screen). Until the drop, the model sits exactly under it, the same size and angle.
+   */
+  setHandoff(px: number, tilt: number) {
+    this.handoff = { px, tilt };
+  }
+
+  /** Size that makes the model match the drawing. */
+  private handoffScale() {
+    return (this.handoff.px * 2 * HALF_H) / (CUP_SCALE * this.cssH);
+  }
+
+  /** Hop out of the drawing and fall into the ice. */
   drop() {
     if (this.opts.reducedMotion) {
-      this.dropT = DROP_TIME + 10;
+      this.phase = "landed";
       this.impactAt = 0;
+      this.settle = 1;
       this.cur.glow = 1;
       this.opts.onImpact?.();
       return;
     }
-    this.dropT = 0;
-    this.dropStart = performance.now();
+    this.phase = "fly";
+    this.flyStart = performance.now();
+    this.flyS0 = this.handoffScale();
   }
 
   private frame = (now: number) => {
@@ -686,21 +806,25 @@ export class Stage {
   }
 
   /** The cup lands: knock the ice about and throw up some shards. */
-  private impact(at: THREE.Vector3) {
+  private impact(at: THREE.Vector3, speed: number) {
     this.impactAt = this.time;
+    this.impactSpeed = speed;
     const rand = Math.random;
+    const hit = speed / 10; // a harder landing throws the ice further
     for (const c of this.ice) {
+      if (!c.shown) continue;
       const d = new THREE.Vector3().subVectors(c.home, at);
-      const near = Math.exp(-d.lengthSq() / 4.5);
+      const near = Math.exp(-d.lengthSq() / 5);
       d.normalize();
-      c.vel.set(d.x * 3, 2.2 + rand(), d.z * 1.4).multiplyScalar(near);
-      c.spinVel.set((rand() - 0.5) * 5, (rand() - 0.5) * 5, (rand() - 0.5) * 5).multiplyScalar(near);
+      // pushed out from under the cup, a little up, and set spinning
+      c.vel.set(d.x * 3.4, 1.2 + rand() * 1.4, d.z * 1.6).multiplyScalar(near * hit);
+      c.spinVel.set((rand() - 0.5) * 6, (rand() - 0.5) * 6, (rand() - 0.5) * 6).multiplyScalar(near * hit);
     }
     this.shards.forEach((f) => {
       const a = rand() * Math.PI * 2;
       const sp = 1.5 + rand() * 3;
       f.pos.copy(at).add(new THREE.Vector3((rand() - 0.5) * 1.4, 0, (rand() - 0.5) * 0.6));
-      f.vel.set(Math.cos(a) * sp * 0.7, 2 + rand() * 3.2, Math.sin(a) * sp * 0.3);
+      f.vel.set(Math.cos(a) * sp * 0.8, (3 + rand() * 4) * hit, Math.sin(a) * sp * 0.3);
       f.life = 0.7 + rand() * 0.6;
       f.size = 0.5 + rand() * 1.3;
     });
@@ -720,15 +844,17 @@ export class Stage {
     this.lean = damp(this.lean, THREE.MathUtils.clamp(vel * 0.3, -0.35, 0.35), 5, dt);
     this.pointerSmooth.x = damp(this.pointerSmooth.x, this.pointer.x, 3, dt);
     this.pointerSmooth.y = damp(this.pointerSmooth.y, this.pointer.y, 3, dt);
-    const px = rm ? 0 : this.pointerSmooth.x;
-    const py = rm ? 0 : this.pointerSmooth.y;
+    // no pointer drift until the cup has landed: before that it must sit exactly under the drawing
+    this.settle = damp(this.settle, this.phase === "landed" ? 1 : 0, 2.5, dt);
+    const px = rm ? 0 : this.pointerSmooth.x * this.settle;
+    const py = rm ? 0 : this.pointerSmooth.y * this.settle;
 
     const s = this.smooth;
     const p = this.pose(s);
     const inIce = 1 - clamp01(s * 1.4); // 1 while sitting in the ice
 
     // target pose from scroll, with a gentle float once out of the ice
-    const float = rm ? 0 : 1 - inIce;
+    const float = rm ? 0 : (1 - inIce) * this.settle;
     const target = {
       x: p.x * this.halfW,
       y: p.y * HALF_H + Math.sin(t * 0.9) * 0.08 * float,
@@ -739,45 +865,63 @@ export class Stage {
     };
 
     const cur = this.cur;
-    const startY = HALF_H + 3.6;
-    if (this.dropT < 0) {
-      cur.x = target.x - 0.4;
-      cur.y = this.warming ? target.y : startY;
-      cur.rx = target.rx + 0.5;
-      cur.ry = target.ry - 2.2;
-      cur.rz = target.rz - 0.55;
-      cur.s = target.s;
-    } else if (this.dropT < DROP_TIME) {
-      // free fall, turning into its resting angle
-      this.dropT = (performance.now() - this.dropStart) / 1000;
-      const k = clamp01(this.dropT / DROP_TIME);
-      const fall = k * k;
-      const turn = easeOut3(k);
-      cur.x = target.x - 0.4 * (1 - turn);
-      cur.y = startY + (target.y - startY) * fall;
-      cur.rx = target.rx + 0.5 * (1 - turn);
-      cur.ry = target.ry - 2.2 * (1 - turn);
-      cur.rz = target.rz - 0.55 * (1 - turn);
-      cur.s = target.s;
-      if (k >= 1) this.impact(new THREE.Vector3(cur.x, cur.y + (BOTTOM - 0.25) * CUP_SCALE * cur.s, 0));
+    const sp = this.spring;
+    if (this.phase === "wait") {
+      // under the loader drawing: screen centre, its size, its tilt
+      if (this.warming) Object.assign(cur, target);
+      else Object.assign(cur, { x: 0, y: 0, rx: 0, ry: 0, rz: -this.handoff.tilt, s: this.handoffScale() });
+    } else if (this.phase === "fly") {
+      // a real throw: up at HOP, pulled down by G, straight across, landing on the pose
+      const tau = (performance.now() - this.flyStart) / 1000;
+      const T = (HOP + Math.sqrt(HOP * HOP + 2 * G * -target.y)) / G;
+      const k = Math.min(tau, T);
+      const f = k / T;
+      const rz0 = -this.handoff.tilt;
+      cur.x = target.x * f;
+      cur.y = HOP * k - 0.5 * G * k * k;
+      cur.rx = target.rx * f;
+      cur.ry = target.ry * f;
+      cur.rz = rz0 + (target.rz - rz0) * f;
+      // coming toward the camera on the way up: grows from the drawing to full size
+      cur.s = this.flyS0 + (target.s - this.flyS0) * smoother(Math.sqrt(f));
+      if (tau >= T) {
+        this.phase = "landed";
+        const vy = HOP - G * T; // downward speed on contact
+        const vx = target.x / T;
+        // the ice soaks up most of it: the cup sinks in, then rocks the way it was going
+        sp.vy = vy * 0.3;
+        sp.vrz = -vx * 0.3 + ((target.rz - rz0) / T) * 0.5;
+        sp.vrx = -vy * 0.08;
+        this.impact(new THREE.Vector3(cur.x, cur.y + (BOTTOM - PIVOT) * CUP_SCALE * cur.s, 0), -vy);
+      }
     } else {
-      // follow the scroll; a short settle right after landing
-      const since = this.impactAt >= 0 ? t - this.impactAt : 99;
-      const wob = rm || since > 1.6 ? 0 : Math.exp(-6 * since);
+      // follow the scroll
       const k = 9;
       cur.x = damp(cur.x, target.x, k, dt);
-      cur.y = damp(cur.y, target.y, k, dt) - 0.16 * wob * Math.sin(since * 15);
-      cur.rx = damp(cur.rx, target.rx, k, dt) + 0.05 * wob * Math.sin(since * 12);
+      cur.y = damp(cur.y, target.y, k, dt);
+      cur.rx = damp(cur.rx, target.rx, k, dt);
       cur.ry = damp(cur.ry, target.ry, k, dt);
-      cur.rz = damp(cur.rz, target.rz, k, dt) + 0.08 * wob * Math.sin(since * 11);
-      cur.s = damp(cur.s, target.s, k, dt);
+      cur.rz = damp(cur.rz, target.rz, k, dt);
+      cur.s = rm ? target.s : damp(cur.s, target.s, k, dt);
+      if (rm) Object.assign(cur, target);
     }
-    this.holder.position.set(cur.x, cur.y, 0);
-    this.holder.rotation.set(cur.rx, cur.ry, cur.rz);
+    // the springs, stepped finely so they behave the same at any frame rate
+    for (let left = dt; left > 1e-6; ) {
+      const h = Math.min(left, 1 / 240);
+      left -= h;
+      sp.vy += (-160 * sp.y - 10.5 * sp.vy) * h;
+      sp.y += sp.vy * h;
+      sp.vrx += (-90 * sp.rx - 6 * sp.vrx) * h;
+      sp.rx += sp.vrx * h;
+      sp.vrz += (-90 * sp.rz - 5.5 * sp.vrz) * h;
+      sp.rz += sp.vrz * h;
+    }
+    this.holder.position.set(cur.x, cur.y + sp.y, 0);
+    this.holder.rotation.set(cur.rx + sp.rx, cur.ry, cur.rz + sp.rz);
     this.holder.scale.setScalar(cur.s);
 
     // the field grows in when the cup lands, then follows the sections
-    const landed = this.impactAt >= 0;
+    const landed = this.phase === "landed";
     cur.glow = rm ? (landed ? 1 : 0) : damp(cur.glow, landed ? 1 : 0, 2, dt);
     cur.fx = damp(cur.fx, p.focus[0], 4, dt);
     cur.fy = damp(cur.fy, p.focus[1], 4, dt);
@@ -791,16 +935,32 @@ export class Stage {
     // ice: sinks away as the cup lifts out, springs back after being knocked
     this.iceGroup.position.y = -smoother(clamp01(s * 1.1)) * HALF_H * 1.3;
     this.iceGroup.visible = s < 1.05;
-    for (const c of this.ice) {
-      if (dt > 0) {
-        c.vel.addScaledVector(c.off, -70 * dt).multiplyScalar(Math.exp(-7 * dt));
-        c.off.addScaledVector(c.vel, dt);
-        c.spinVel.addScaledVector(c.spin, -50 * dt).multiplyScalar(Math.exp(-6 * dt));
-        c.spin.addScaledVector(c.spinVel, dt);
+    if (this.iceGroup.visible && this.iceCores) {
+      const near = this.iceNear;
+      near.forEach((m) => (m.count = 0));
+      let cores = 0;
+      const d = this.dummy;
+      for (const c of this.ice) {
+        if (!c.shown) continue;
+        if (dt > 0) {
+          c.vel.addScaledVector(c.off, -70 * dt).multiplyScalar(Math.exp(-7 * dt));
+          c.off.addScaledVector(c.vel, dt);
+          c.spinVel.addScaledVector(c.spin, -50 * dt).multiplyScalar(Math.exp(-6 * dt));
+          c.spin.addScaledVector(c.spinVel, dt);
+        }
+        d.position.copy(c.home).add(c.off);
+        d.position.x += px * 0.08 * (c.row <= 1 ? 1 : 0.5);
+        d.rotation.set(c.homeRot.x + c.spin.x, c.homeRot.y + c.spin.y, c.homeRot.z + c.spin.z);
+        d.scale.copy(c.scale);
+        d.updateMatrix();
+        const m = near[c.shape];
+        m.setMatrixAt(m.count++, d.matrix);
+        d.scale.multiply(c.core);
+        d.updateMatrix();
+        this.iceCores.setMatrixAt(cores++, d.matrix);
       }
-      c.mesh.position.copy(c.home).add(c.off);
-      c.mesh.position.x += px * 0.08 * (c.row === 2 ? 1 : 0.5);
-      c.mesh.rotation.set(c.homeRot.x + c.spin.x, c.homeRot.y + c.spin.y, c.homeRot.z + c.spin.z);
+      for (const m of [...near, this.iceCores]) m.instanceMatrix.needsUpdate = true;
+      this.iceCores.count = cores;
     }
 
     // shards flying off the impact
@@ -808,7 +968,7 @@ export class Stage {
       let alive = 0;
       this.shards.forEach((f, i) => {
         f.life -= dt;
-        f.vel.y -= 9 * dt;
+        f.vel.y -= G * 0.6 * dt;
         f.pos.addScaledVector(f.vel, dt);
         if (f.life > 0) alive++;
         this.dummy.position.copy(f.pos);
@@ -822,11 +982,15 @@ export class Stage {
     }
 
     // a small jolt on landing
-    const jolt = this.impactAt >= 0 && !rm ? Math.exp(-12 * (t - this.impactAt)) : 0;
+    const jolt = this.impactAt >= 0 && !rm ? Math.exp(-12 * (t - this.impactAt)) * (this.impactSpeed / 10) : 0;
     this.camera.position.set(px * 0.25 + Math.sin(t * 60) * 0.025 * jolt, py * 0.15 - jolt * 0.05, CAM_Z);
     this.camera.lookAt(0, 0, 0);
 
+    this.renderer.setRenderTarget(this.target);
     this.renderer.render(this.scene, this.camera);
+    this.renderer.setRenderTarget(null);
+    this.matte.uniforms.uTime.value = t;
+    this.renderer.render(this.matteScene, this.matteCam);
   }
 
   dispose() {
@@ -834,6 +998,7 @@ export class Stage {
     this.raf = 0;
     this.ro.disconnect();
     this.scene.environment?.dispose();
+    this.target.dispose();
     this.renderer.dispose();
   }
 }

@@ -82,7 +82,82 @@ void main() {
   ramp = mix(ramp, uPink, fold * 0.55);
 
   vec3 col = mix(uBg, ramp, dotMask);
-  col += (hash(px + fract(uTime) * 91.0) - 0.5) * 0.01; // fine paper grain
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(pow(col, vec3(2.2)), 1.0); // linear, like the rest of the scene
+}
+`;
+
+// The last pass, on screen: tone mapping, then a matte finish. A little less
+// contrast and colour, nothing quite black or white, a touch of the paper colour
+// in everything, and a fine grain that moves at film speed.
+export const matteFrag = /* glsl */ `
+varying vec2 vUv;
+uniform sampler2D tScene;
+uniform vec2 uRes;
+uniform float uTime;
+uniform vec3 uPaper;
+
+// the same curve as three.js NeutralToneMapping
+vec3 neutral(vec3 color) {
+  const float start = 0.76;
+  const float desat = 0.15;
+  float x = min(color.r, min(color.g, color.b));
+  float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+  color -= offset;
+  float peak = max(color.r, max(color.g, color.b));
+  if (peak < start) return color;
+  float d = 1.0 - start;
+  float newPeak = 1.0 - d * d / (peak + d - start);
+  color *= newPeak / peak;
+  float g = 1.0 - 1.0 / (desat * (peak - newPeak) + 1.0);
+  return mix(color, vec3(newPeak), g);
+}
+
+vec3 toScreen(vec3 c) {
+  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+
+float hash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+// edge smoothing (FXAA): blend along an edge where the brightness jumps
+float luma(vec3 c) { return dot(sqrt(c), vec3(0.299, 0.587, 0.114)); }
+vec3 smoothEdges(vec2 uv) {
+  vec2 px = 1.0 / uRes;
+  vec3 m = texture2D(tScene, uv).rgb;
+  float nw = luma(texture2D(tScene, uv + vec2(-1.0, -1.0) * px).rgb);
+  float ne = luma(texture2D(tScene, uv + vec2(1.0, -1.0) * px).rgb);
+  float sw = luma(texture2D(tScene, uv + vec2(-1.0, 1.0) * px).rgb);
+  float se = luma(texture2D(tScene, uv + vec2(1.0, 1.0) * px).rgb);
+  float lm = luma(m);
+  float lo = min(lm, min(min(nw, ne), min(sw, se)));
+  float hi = max(lm, max(max(nw, ne), max(sw, se)));
+  if (hi - lo < max(0.04, hi * 0.12)) return m;
+  vec2 dir = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+  float reduce = max((nw + ne + sw + se) * 0.03125, 1.0 / 128.0);
+  dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), -8.0, 8.0) * px;
+  vec3 a = 0.5 * (texture2D(tScene, uv - dir / 6.0).rgb + texture2D(tScene, uv + dir / 6.0).rgb);
+  vec3 b = a * 0.5 + 0.25 * (texture2D(tScene, uv - dir * 0.5).rgb + texture2D(tScene, uv + dir * 0.5).rgb);
+  float lb = luma(b);
+  return (lb < lo || lb > hi) ? a : b;
+}
+
+void main() {
+  vec3 c = toScreen(clamp(neutral(smoothEdges(vUv)), 0.0, 1.0));
+  c = clamp(c / 0.94, 0.0, 1.0); // the curve's white back to page white
+
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(vec3(l), c, 0.84);  // less colour
+  c = mix(c, uPaper, 0.08);   // some of the paper in everything
+  c = c * 0.93 + 0.045;       // lifted darks, soft whites: a hazy print, like Auvry
+
+  vec2 q = (vUv - 0.5) * vec2(uRes.x / uRes.y, 1.0);
+  c *= 1.0 - 0.06 * smoothstep(0.45, 1.1, length(q)); // soft falloff at the corners
+
+  float grain = hash(floor(gl_FragCoord.xy) + floor(uTime * 24.0) * 37.0) - 0.5;
+  c += grain * 0.026;
+  gl_FragColor = vec4(c, 1.0);
 }
 `;

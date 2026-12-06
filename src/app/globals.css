@@ -119,25 +119,34 @@ html.lenis body {
     opacity: 1;
   }
   to {
-    transform: translateY(-120px);
+    transform: translateY(-60px);
     opacity: 0;
   }
 }
 
 .loader {
-  transition: opacity 0.6s ease 0.28s;
+  transition: opacity 0.42s cubic-bezier(0.4, 0, 0.2, 1);
   will-change: opacity; /* its own layer, so fading it out never redraws the page */
 }
 .loader-cup {
-  transition: transform 0.85s cubic-bezier(0.7, 0, 0.2, 1);
-  will-change: transform; /* scaled as a layer, not redrawn each frame */
+  transition: transform 0.52s cubic-bezier(0.3, 0, 0.15, 1);
+  will-change: transform;
 }
-.loader[data-out] {
+.loader-pct {
+  transition: opacity 0.2s ease;
+}
+/* loading done: the cup tips, at the angle the 3D cup takes over from */
+.loader[data-phase="tilt"] .loader-cup,
+.loader[data-phase="out"] .loader-cup {
+  transform: rotate(var(--tilt));
+}
+.loader[data-phase="tilt"] .loader-pct,
+.loader[data-phase="out"] .loader-pct {
+  opacity: 0;
+}
+.loader[data-phase="out"] {
   opacity: 0;
   pointer-events: none;
-}
-.loader[data-out] .loader-cup {
-  transform: scale(9) rotate(-38deg);
 }
 
 @media (prefers-reduced-motion: reduce) {

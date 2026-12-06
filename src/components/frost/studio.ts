@@ -32,7 +32,7 @@ export function studioScene(bounce: [number, number, number] = [0.55, 0.75, 1]) 
 }
 
 /** Value noise in a canvas, for frost and surface wobble. */
-function noiseCanvas(size: number, cells: number, seed: number) {
+function noiseCanvas(size: number, cells: number, seed: number, shape = (v: number) => v) {
   const c = document.createElement("canvas");
   c.width = c.height = size;
   const g = c.getContext("2d")!;
@@ -64,7 +64,7 @@ function noiseCanvas(size: number, cells: number, seed: number) {
         f *= 2;
       }
       const i = (y * size + x) * 4;
-      const n = Math.max(0, Math.min(255, v * 255));
+      const n = Math.max(0, Math.min(255, shape(v) * 255));
       img.data[i] = img.data[i + 1] = img.data[i + 2] = n;
       img.data[i + 3] = 255;
     }
@@ -76,16 +76,9 @@ function noiseCanvas(size: number, cells: number, seed: number) {
 /** Ice surface: frosty patches (rougher) and a slight melt wobble (bump). */
 export function iceMaps() {
   const bump = new THREE.CanvasTexture(noiseCanvas(128, 6, 3));
-  const rough = noiseCanvas(128, 4, 9);
-  // squeeze the noise into mostly-clear ice with frosty patches
-  const g = rough.getContext("2d")!;
-  const img = g.getImageData(0, 0, 128, 128);
-  for (let i = 0; i < img.data.length; i += 4) {
-    const v = img.data[i] / 255;
-    const r = 0.08 + Math.max(0, v - 0.5) * 1.1;
-    img.data[i] = img.data[i + 1] = img.data[i + 2] = r * 255;
-  }
-  g.putImageData(img, 0, 0);
+  // squeeze the noise into mostly-clear ice with frosty patches (shaped before it is
+  // written: reading a canvas back would wait for the GPU and freeze the loader)
+  const rough = noiseCanvas(128, 4, 9, (v) => 0.08 + Math.max(0, Math.min(1, v) - 0.5) * 1.1);
   const roughness = new THREE.CanvasTexture(rough);
   for (const t of [bump, roughness]) {
     t.wrapS = t.wrapT = THREE.RepeatWrapping;

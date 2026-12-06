@@ -15,6 +15,7 @@ A web-based point of sale and website for Zeezty, a shop selling Chiffon Cake Fr
 - [Tailwind CSS](https://tailwindcss.com/)
 - [three.js](https://threejs.org/) for the 3D cup, the ice and the halftone background
 - [Lenis](https://lenis.darkroom.engineering/) for smooth scrolling
+- [Supabase](https://supabase.com/) (Postgres) for the point of sale data
 
 ## Getting started
 
@@ -24,6 +25,18 @@ Requirements: Node.js 20 or later and npm.
 npm install
 npm run dev
 ```
+
+The point of sale needs a Supabase project:
+
+1. Create a project and run `supabase/schema.sql` in its SQL Editor.
+2. Create `.env.local` with the project URL and the publishable key:
+
+   ```
+   NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
+   ```
+
+   Never put the secret key in the app.
 
 Open http://localhost:3000 for the website and http://localhost:3000/pos for the point of sale.
 
@@ -35,7 +48,9 @@ Open http://localhost:3000 for the website and http://localhost:3000/pos for the
 - **Admin only:** sales, menu prices, stock, staff, shop settings, and voiding paid orders.
 - **Stock:** each sale takes its cup, lid, straw and ingredients off the stock. A void puts them back.
 
-The menu, prices and stock in `src/components/pos/data.ts` are starting values; the admin can change them in the app. For now all data is saved in the browser (localStorage), so each device has its own copy.
+The menu, prices and stock in `src/components/pos/data.ts` are starting values; the admin can change them in the app.
+
+Data lives in Supabase, so every device sees the same orders, and the queue updates live. The tables sit in a private schema; the app can only call the `pos_*` database functions, which check the signed-in staff member and role. PINs are stored as bcrypt hashes, five wrong PINs lock that person for a minute, and prices are worked out in the database at checkout. The order being rung up stays on the device until it is paid.
 
 ## Scripts
 
@@ -54,6 +69,7 @@ src/
   components/frost/       The loader, the 3D scene and the landing page
   components/pos/         The point of sale
 public/products/          Drink pictures (transparent PNG)
+supabase/schema.sql       Database tables and functions
 ```
 
 ## License

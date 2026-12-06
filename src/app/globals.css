@@ -1,0 +1,157 @@
+@import "tailwindcss";
+
+/*
+  Design tokens: white and ice blue, cyan halftone, pink for accents.
+  Change colours here only.
+*/
+:root {
+  --white: #ffffff;      /* page */
+  --frost: #eef6ff;      /* ice blue, raised blocks */
+  --pink: #ff5cae;       /* accent, syrup */
+  --cyan: #00a3d9;       /* main colour */
+  --deep: #0b3d91;       /* deep blue */
+  --ink: #0a1733;        /* text */
+  --ink-2: #5a6985;      /* secondary text */
+  --line: #d9e5f2;       /* hairlines */
+}
+
+@theme inline {
+  --color-white: var(--white);
+  --color-frost: var(--frost);
+  --color-pink: var(--pink);
+  --color-cyan: var(--cyan);
+  --color-deep: var(--deep);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-line: var(--line);
+  --font-sans: var(--font-plex-sans);
+  --font-mono: var(--font-plex-mono);
+  --font-display: var(--font-bricolage);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html {
+  background: var(--white);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  font-family: var(--font-sans), system-ui, sans-serif;
+}
+
+::selection {
+  background: var(--pink);
+  color: var(--white);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* smooth scroll (Lenis) */
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+.lenis.lenis-stopped {
+  overflow: hidden;
+}
+
+/* ---------- reveals ---------- */
+
+/* rises out of a mask, letter by letter or line by line */
+.rise {
+  display: inline-block;
+  transform: translateY(105%);
+  transition: transform 1.1s var(--ease-out-expo) var(--d, 0ms);
+}
+[data-in] .rise {
+  transform: none;
+}
+
+.fade {
+  opacity: 0;
+  transform: translateY(18px);
+  filter: blur(6px);
+  transition:
+    opacity 0.9s var(--ease-out-expo) var(--d, 0ms),
+    transform 0.9s var(--ease-out-expo) var(--d, 0ms),
+    filter 0.9s var(--ease-out-expo) var(--d, 0ms);
+}
+[data-in] .fade {
+  opacity: 1;
+  transform: none;
+  filter: none;
+}
+
+/* a bar that grows from the left */
+.bar {
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 1.2s var(--ease-out-expo) var(--d, 0ms);
+}
+[data-in] .bar {
+  transform: none;
+}
+
+/* ---------- loader ---------- */
+
+@keyframes wave {
+  to {
+    transform: translateX(-50%);
+  }
+}
+@keyframes bubble {
+  from {
+    transform: translateY(0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  to {
+    transform: translateY(-120px);
+    opacity: 0;
+  }
+}
+
+.loader {
+  transition: opacity 0.6s ease 0.28s;
+  will-change: opacity; /* its own layer, so fading it out never redraws the page */
+}
+.loader-cup {
+  transition: transform 0.85s cubic-bezier(0.7, 0, 0.2, 1);
+  will-change: transform; /* scaled as a layer, not redrawn each frame */
+}
+.loader[data-out] {
+  opacity: 0;
+  pointer-events: none;
+}
+.loader[data-out] .loader-cup {
+  transform: scale(9) rotate(-38deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+  .rise,
+  .fade,
+  .bar {
+    transform: none;
+    opacity: 1;
+    filter: none;
+  }
+}

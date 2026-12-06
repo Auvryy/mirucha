@@ -164,3 +164,165 @@ html.lenis body {
     filter: none;
   }
 }
+
+/* ---------- point of sale ---------- */
+/* Quiet, frosted surfaces built from the tokens above: the rail is ink,
+   panels are ice blue, cards are white. Buttons are raised keys, inputs are
+   recessed slots. */
+
+.pos {
+  --mist: color-mix(in srgb, var(--frost) 62%, var(--line));
+  --panel: color-mix(in srgb, var(--frost) 55%, var(--white));
+  --edge: color-mix(in srgb, var(--line) 80%, var(--white));
+  --shade: color-mix(in srgb, var(--ink) 7%, transparent);
+  background: var(--mist);
+  color: var(--ink);
+}
+
+.pos-panel {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  box-shadow:
+    inset 0 1px 0 var(--white),
+    0 18px 40px -24px color-mix(in srgb, var(--deep) 22%, transparent);
+}
+
+.pos-card {
+  background: var(--white);
+  border: 1px solid var(--edge);
+  box-shadow:
+    inset 0 1px 0 var(--white),
+    0 1px 2px var(--shade),
+    0 10px 24px -18px color-mix(in srgb, var(--deep) 30%, transparent);
+}
+
+/* raised key */
+.pos-key {
+  background: linear-gradient(var(--white), color-mix(in srgb, var(--frost) 70%, var(--white)));
+  border: 1px solid var(--edge);
+  box-shadow:
+    inset 0 1px 0 var(--white),
+    0 1px 1px var(--shade),
+    0 3px 8px -4px color-mix(in srgb, var(--deep) 25%, transparent);
+  transition:
+    transform 0.12s ease,
+    box-shadow 0.12s ease,
+    background-color 0.12s ease;
+}
+.pos-key:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 2px var(--shade);
+}
+.pos-key[aria-pressed="true"],
+.pos-key[aria-checked="true"] {
+  background: var(--white);
+  border-color: color-mix(in srgb, var(--cyan) 55%, var(--white));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--cyan) 14%, transparent),
+    inset 0 1px 0 var(--white);
+  color: var(--deep);
+}
+
+/* the main action: deep blue key */
+.pos-go {
+  background: linear-gradient(color-mix(in srgb, var(--deep) 88%, var(--cyan)), var(--deep));
+  color: var(--white);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--white) 25%, transparent),
+    0 8px 18px -8px color-mix(in srgb, var(--deep) 70%, transparent);
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+.pos-go:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.pos-go:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* recessed slot */
+.pos-slot {
+  background: color-mix(in srgb, var(--frost) 60%, var(--white));
+  border: 1px solid var(--edge);
+  box-shadow: inset 0 1px 3px var(--shade);
+}
+.pos-slot:focus-within {
+  border-color: color-mix(in srgb, var(--cyan) 55%, var(--white));
+  box-shadow:
+    inset 0 1px 3px var(--shade),
+    0 0 0 3px color-mix(in srgb, var(--cyan) 16%, transparent);
+}
+/* the slot shows focus, not the bare input inside it */
+.pos-slot input:focus-visible {
+  outline: none;
+}
+
+.pos-rail {
+  background: var(--ink);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--white) 10%, transparent),
+    0 18px 36px -18px color-mix(in srgb, var(--ink) 70%, transparent);
+}
+
+.pos-count {
+  background: color-mix(in srgb, var(--line) 70%, var(--white));
+  color: var(--ink-2);
+}
+
+.pos-low {
+  color: var(--pink);
+}
+
+/* drawers and dialogs */
+@keyframes pos-in-right {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+@keyframes pos-in-up {
+  from {
+    transform: translateY(12px) scale(0.985);
+    opacity: 0;
+  }
+}
+@keyframes pos-fade {
+  from {
+    opacity: 0;
+  }
+}
+.pos-drawer {
+  animation: pos-in-right 0.28s var(--ease-out-expo);
+}
+.pos-dialog {
+  animation: pos-in-up 0.28s var(--ease-out-expo);
+}
+.pos-scrim {
+  background: color-mix(in srgb, var(--ink) 22%, transparent);
+  backdrop-filter: blur(3px);
+  animation: pos-fade 0.2s ease;
+}
+
+.pos-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+/* thermal cup sticker: only it prints */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .print-area,
+  .print-area * {
+    visibility: visible;
+  }
+  .print-area {
+    position: fixed;
+    inset: 0 auto auto 0;
+  }
+  @page {
+    size: 58mm auto;
+    margin: 0;
+  }
+}

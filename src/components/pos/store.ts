@@ -1,5 +1,11 @@
 "use client";
 
+// The point of sale's data. Everything shared (staff, menu, stock, orders)
+// lives in Supabase and is changed only through the pos_* database functions
+// (see supabase/schema.sql), which check the signed-in staff member and role.
+// Only the sign-in token and the order being rung up stay on this device.
+
+import { createClient, type RealtimeChannel, type SupabaseClient } from "@supabase/supabase-js";
 import { useSyncExternalStore } from "react";
 import {
   ADDONS,
@@ -9,15 +15,15 @@ import {
   PER_CUP,
   PRODUCTS,
   SETTINGS,
-  STAFF,
   type Ice,
   type Settings,
   type Size,
-  type Staff,
+  type Staff as StaffFull,
   type Sugar,
 } from "./data";
 
-export type Role = Staff["role"];
+export type Role = StaffFull["role"];
+export type Staff = Omit<StaffFull, "pin">; // PINs never leave the database
 
 export type Line = {
   key: string;
@@ -27,7 +33,7 @@ export type Line = {
   ice: Ice;
   addons: string[];
   qty: number;
-  unit: number; // price of one cup with add-ons, fixed when added
+  unit: number; // price of one cup with add-ons (the database sets the final one)
 };
 
 /** Where an order is on the counter: being made, waiting to be picked up, handed over. */
@@ -47,115 +53,223 @@ export type Order = {
   change: number;
   status: "paid" | "void";
   stage: Stage;
-  readyAt?: number;
+  readyAt?: number | null;
 };
 
 export type State = {
-  user: string | null; // staff id
+  /** loading: reading the session; signin: nobody signed in; ready: signed in; offline: no database settings */
+  phase: "loading" | "signin" | "ready" | "offline";
+  boot: { needsSetup: boolean; staff: Staff[]; shop: string };
+  user: string | null;
   staff: Staff[];
   settings: Settings;
   prices: Record<string, { regular: number; large: number }>;
   addonPrices: Record<string, number>;
-  off: string[]; // products marked sold out
+  off: string[];
   stock: Record<string, number>;
   low: Record<string, number>;
   orders: Order[];
   ticket: Line[];
   nextNo: number;
+  notice: string; // a short message for the person at the till
 };
 
-const KEY = "zeezty-pos-v2";
+const TOKEN = "zeezty-pos-session";
+const TICKET = "zeezty-pos-ticket";
 
-function fresh(): State {
+// starting values from data.ts, used to fill in anything the database does not have yet
+const DEFAULTS = {
+  prices: Object.fromEntries(PRODUCTS.map((p) => [p.id, { ...p.price }])),
+  addonPrices: Object.fromEntries(ADDONS.map((a) => [a.id, a.price])),
+  stock: Object.fromEntries(INGREDIENTS.map((i) => [i.id, { qty: i.qty, low: i.low }])),
+  settings: { ...SETTINGS },
+};
+
+function blank(): State {
   return {
+    phase: "loading",
+    boot: { needsSetup: false, staff: [], shop: "" },
     user: null,
-    staff: STAFF.map((s) => ({ ...s })),
+    staff: [],
     settings: { ...SETTINGS },
-    prices: Object.fromEntries(PRODUCTS.map((p) => [p.id, { ...p.price }])),
-    addonPrices: Object.fromEntries(ADDONS.map((a) => [a.id, a.price])),
+    prices: { ...DEFAULTS.prices },
+    addonPrices: { ...DEFAULTS.addonPrices },
     off: [],
-    stock: Object.fromEntries(INGREDIENTS.map((i) => [i.id, i.qty])),
+    stock: Object.fromEntries(INGREDIENTS.map((i) => [i.id, 0])),
     low: Object.fromEntries(INGREDIENTS.map((i) => [i.id, i.low])),
     orders: [],
     ticket: [],
     nextNo: 1,
+    notice: "",
   };
 }
 
-/** Saved data plus anything added since it was saved (new drinks, new stock items). */
-function merge(saved: Partial<State>): State {
-  const f = fresh();
+type Server = {
+  me: { id: string; name: string; role: Role };
+  staff: Staff[];
+  settings: Partial<Settings>;
+  prices: State["prices"];
+  off: string[];
+  addonPrices: State["addonPrices"];
+  stock: Record<string, number | string>;
+  low: Record<string, number | string>;
+  orders: (Omit<Order, "total" | "cash" | "gcash" | "change"> & Record<"total" | "cash" | "gcash" | "change", number | string>)[];
+  nextNo: number;
+};
+
+const num = (r: Record<string, number | string>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Number(v)]));
+
+/** The database's answer, shaped for the screens. */
+function fromServer(sv: Server): Partial<State> {
+  const b = blank();
   return {
-    ...f,
-    ...saved,
-    prices: { ...f.prices, ...saved.prices },
-    addonPrices: { ...f.addonPrices, ...saved.addonPrices },
-    stock: { ...f.stock, ...saved.stock },
-    low: { ...f.low, ...saved.low },
-    settings: { ...f.settings, ...saved.settings },
+    phase: "ready",
+    user: sv.me.id,
+    staff: sv.staff,
+    settings: { ...SETTINGS, ...sv.settings },
+    prices: { ...b.prices, ...sv.prices },
+    addonPrices: { ...b.addonPrices, ...sv.addonPrices },
+    off: sv.off,
+    stock: { ...b.stock, ...num(sv.stock) },
+    low: { ...b.low, ...num(sv.low) },
+    orders: sv.orders.map((o) => ({ ...o, total: +o.total, cash: +o.cash, gcash: +o.gcash, change: +o.change })),
+    nextNo: sv.nextNo,
   };
 }
 
-const initial = fresh();
-let state: State = initial;
-let loaded = false;
+let state: State = blank();
+const initial = state;
 const listeners = new Set<() => void>();
-
-function load() {
-  if (loaded || typeof window === "undefined") return;
-  loaded = true;
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) state = merge(JSON.parse(raw));
-  } catch {
-    state = fresh();
-  }
-}
+let started = false;
+let db: SupabaseClient | null = null;
+let channel: RealtimeChannel | null = null;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
 function set(next: Partial<State>) {
   state = { ...state, ...next };
-  try {
-    localStorage.setItem(KEY, JSON.stringify(state));
-  } catch {
-    /* storage full or blocked: keep working in memory */
+  if ("ticket" in next) {
+    try {
+      localStorage.setItem(TICKET, JSON.stringify(state.ticket));
+    } catch {
+      /* private mode: the ticket just isn't kept */
+    }
   }
   listeners.forEach((l) => l());
 }
 
+function say(notice: string) {
+  clearTimeout(noticeTimer);
+  set({ notice });
+  noticeTimer = setTimeout(() => set({ notice: "" }), 4500);
+}
+
+const token = () => (typeof window === "undefined" ? null : localStorage.getItem(TOKEN));
+
+/** Plain words for what the database said no to. */
+function explain(message: string) {
+  const m: Record<string, string> = {
+    admin_only: "Only the admin can do that.",
+    bad_payment: "The payment doesn't cover the total.",
+    gcash_ref: "Enter the GCash reference number.",
+    unavailable: "A drink in this order is sold out or not on the menu.",
+    bad_input: "Check the name and the 4-digit PIN.",
+    bad_pin: "The PIN must be 4 digits.",
+    not_yourself: "You can't switch yourself off or remove your own admin role.",
+    already_set_up: "The admin account already exists.",
+    empty_order: "The order is empty.",
+  };
+  const key = Object.keys(m).find((k) => message.includes(k));
+  if (key) return m[key];
+  if (/fetch|network|Failed to/i.test(message)) return "Can't reach the database. Check the internet connection.";
+  return "Something went wrong. Try again.";
+}
+
+async function rpc<T = Server>(fn: string, args: Record<string, unknown> = {}): Promise<T | null> {
+  if (!db) return null;
+  const { data, error } = await db.rpc(fn, args);
+  if (error) {
+    if (error.message.includes("signed_out")) {
+      localStorage.removeItem(TOKEN);
+      await loadBoot();
+      say("Signed out. Sign in again.");
+      return null;
+    }
+    say(explain(error.message));
+    return null;
+  }
+  return data as T;
+}
+
+/** Let the other screens (queue, phone) know something changed. */
+function ping() {
+  channel?.send({ type: "broadcast", event: "sync", payload: {} });
+}
+
+async function loadBoot() {
+  const b = await rpc<State["boot"]>("pos_bootstrap");
+  set({ ...blank(), ticket: state.ticket, phase: "signin", boot: b ?? { needsSetup: false, staff: [], shop: "" } });
+}
+
+async function refresh() {
+  const t = token();
+  if (!t) return loadBoot();
+  const sv = await rpc("pos_state", { p_token: t, p_defaults: DEFAULTS });
+  if (sv) set(fromServer(sv));
+}
+
+/** Run a database change, show the new state and tell the other screens. */
+async function change(fn: string, args: Record<string, unknown>) {
+  const sv = await rpc(fn, { p_token: token(), ...args });
+  if (sv) {
+    set(fromServer(sv));
+    ping();
+  }
+  return !!sv;
+}
+
+function start() {
+  if (started || typeof window === "undefined") return;
+  started = true;
+  try {
+    const saved = localStorage.getItem(TICKET);
+    if (saved) state = { ...state, ticket: JSON.parse(saved) };
+  } catch {
+    /* ignore a broken saved ticket */
+  }
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  if (!url || !key) {
+    state = { ...state, phase: "offline" };
+    return;
+  }
+  db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  channel = db
+    .channel("zeezty-pos")
+    .on("broadcast", { event: "sync" }, () => state.phase === "ready" && refresh())
+    .subscribe();
+  // a safety net if a live update is missed, and when the tablet wakes up
+  setInterval(() => state.phase === "ready" && document.visibilityState === "visible" && refresh(), 20_000);
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && state.phase === "ready" && refresh());
+  void refresh();
+}
+
 function subscribe(l: () => void) {
-  load();
+  start();
   listeners.add(l);
-  // another tab (say the queue screen) changed the data
-  const onStorage = (e: StorageEvent) => {
-    if (e.key !== KEY || !e.newValue) return;
-    state = merge(JSON.parse(e.newValue));
-    l();
-  };
-  window.addEventListener("storage", onStorage);
-  return () => {
-    listeners.delete(l);
-    window.removeEventListener("storage", onStorage);
-  };
+  return () => listeners.delete(l);
 }
 
 export function usePos(): State {
   return useSyncExternalStore(
     subscribe,
-    () => {
-      load();
-      return state;
-    },
+    () => state,
     () => initial,
   );
 }
 
-/** Whether the saved data has been read (false during the first server-matching render). */
+/** Whether the first answer from the database is in. */
 export function useLoaded() {
-  return useSyncExternalStore(
-    subscribe,
-    () => true,
-    () => false,
-  );
+  return usePos().phase !== "loading";
 }
 
 // ---- derived ----
@@ -205,27 +319,36 @@ export const queue = (s: State, stage: Stage) => s.orders.filter((o) => o.status
 
 // ---- actions ----
 
-const isAdmin = () => role(state) === "owner";
-const id = () => Math.random().toString(36).slice(2, 10);
+const newKey = () => Math.random().toString(36).slice(2, 10);
 
 export const pos = {
-  /** First visit only: creates the admin account and signs it in. */
-  setup(name: string, pin: string) {
-    if (state.staff.length > 0 || !name.trim() || !/^\d{4}$/.test(pin)) return false;
-    const admin: Staff = { id: id(), name: name.trim(), role: "owner", pin, active: true };
-    set({ staff: [admin], user: admin.id });
+  /** First visit only: creates the admin account and signs in. */
+  async setup(name: string, pin: string) {
+    const r = await rpc<{ token: string; state: Server }>("pos_setup", { p_name: name, p_pin: pin, p_defaults: DEFAULTS });
+    if (!r) return false;
+    localStorage.setItem(TOKEN, r.token);
+    set(fromServer(r.state));
+    ping();
     return true;
   },
-  /** Returns false if the PIN is wrong. */
-  login(staffId: string, pin: string) {
-    const u = state.staff.find((x) => x.id === staffId && x.active);
-    if (!u || u.pin !== pin) return false;
-    set({ user: u.id });
-    return true;
+  async login(staffId: string, pin: string): Promise<"ok" | "wrong" | { locked: number }> {
+    const r = await rpc<{ token?: string; state?: Server; error?: string; seconds?: number }>("pos_login", { p_staff: staffId, p_pin: pin });
+    if (!r) return "wrong";
+    if (r.error === "locked") return { locked: r.seconds ?? 60 };
+    if (!r.token || !r.state) return "wrong";
+    localStorage.setItem(TOKEN, r.token);
+    set(fromServer(r.state));
+    return "ok";
   },
-  logout() {
-    set({ user: null, ticket: [] });
+  async logout() {
+    const t = token();
+    localStorage.removeItem(TOKEN);
+    set({ ticket: [] });
+    if (t) await rpc<null>("pos_logout", { p_token: t });
+    await loadBoot();
   },
+
+  // the order being rung up stays on this device until it is paid
   add(line: Omit<Line, "key">) {
     const same = state.ticket.find(
       (l) =>
@@ -236,7 +359,7 @@ export const pos = {
         l.addons.join() === line.addons.join(),
     );
     if (same) return pos.qty(same.key, same.qty + line.qty);
-    set({ ticket: [...state.ticket, { ...line, key: id() }] });
+    set({ ticket: [...state.ticket, { ...line, key: newKey() }] });
   },
   qty(key: string, qty: number) {
     set({ ticket: qty <= 0 ? state.ticket.filter((l) => l.key !== key) : state.ticket.map((l) => (l.key === key ? { ...l, qty } : l)) });
@@ -244,78 +367,36 @@ export const pos = {
   clear() {
     set({ ticket: [] });
   },
-  checkout(pay: { cash: number; gcash: number; gcashRef: string; name: string }): Order {
-    const total = ticketTotal(state.ticket);
-    const order: Order = {
-      id: id(),
-      no: state.nextNo,
-      at: Date.now(),
-      staff: state.user ?? "",
-      name: pay.name.trim(),
-      lines: state.ticket,
-      total,
-      cash: pay.cash,
-      gcash: pay.gcash,
-      gcashRef: pay.gcashRef,
-      change: Math.max(0, pay.cash + pay.gcash - total),
-      status: "paid",
-      stage: "making",
-    };
-    const stock = { ...state.stock };
-    for (const l of order.lines) for (const [k, n] of Object.entries(usage(l))) stock[k] = Math.max(0, stock[k] - n);
-    set({ orders: [order, ...state.orders], ticket: [], stock, nextNo: state.nextNo + 1 });
-    return order;
+
+  /** Sends the order; the database prices it, takes the stock and numbers it. */
+  async checkout(pay: { cash: number; gcash: number; gcashRef: string; name: string }): Promise<Order | null> {
+    const used: Record<string, number> = {};
+    for (const l of state.ticket) for (const [k, n] of Object.entries(usage(l))) used[k] = (used[k] ?? 0) + n;
+    const r = await rpc<{ order: Server["orders"][number]; state: Server }>("pos_checkout", {
+      p_token: token(),
+      p_lines: state.ticket,
+      p_usage: used,
+      p_cash: pay.cash,
+      p_gcash: pay.gcash,
+      p_ref: pay.gcashRef,
+      p_name: pay.name,
+    });
+    if (!r) return null;
+    set({ ...fromServer(r.state), ticket: [] });
+    ping();
+    const o = r.order;
+    return { ...o, total: +o.total, cash: +o.cash, gcash: +o.gcash, change: +o.change };
   },
-  stage(orderId: string, stage: Stage) {
-    set({ orders: state.orders.map((o) => (o.id === orderId ? { ...o, stage, readyAt: stage === "ready" ? Date.now() : o.readyAt } : o)) });
-  },
-  /** Admin only: cancels a paid order and puts its ingredients back. */
-  void(orderId: string) {
-    if (!isAdmin()) return;
-    const o = state.orders.find((x) => x.id === orderId);
-    if (!o || o.status === "void") return;
-    const stock = { ...state.stock };
-    for (const l of o.lines) for (const [k, n] of Object.entries(usage(l))) stock[k] += n;
-    set({ orders: state.orders.map((x) => (x.id === orderId ? { ...x, status: "void" } : x)), stock });
-  },
-  setPrice(productId: string, size: Size, price: number) {
-    if (!isAdmin() || !(price >= 0)) return;
-    set({ prices: { ...state.prices, [productId]: { ...state.prices[productId], [size]: price } } });
-  },
-  setAddonPrice(addonId: string, price: number) {
-    if (!isAdmin() || !(price >= 0)) return;
-    set({ addonPrices: { ...state.addonPrices, [addonId]: price } });
-  },
-  setAvailable(productId: string, on: boolean) {
-    if (!isAdmin()) return;
-    set({ off: on ? state.off.filter((x) => x !== productId) : [...state.off, productId] });
-  },
-  restock(item: string, amount: number) {
-    if (!isAdmin() || !(amount > 0)) return;
-    set({ stock: { ...state.stock, [item]: state.stock[item] + amount } });
-  },
-  setLow(item: string, low: number) {
-    if (!isAdmin() || !(low >= 0)) return;
-    set({ low: { ...state.low, [item]: low } });
-  },
-  addStaff(s: Omit<Staff, "id" | "active">) {
-    if (!isAdmin()) return;
-    set({ staff: [...state.staff, { ...s, id: id(), active: true }] });
-  },
-  /** The signed-in admin cannot switch themselves off or drop their own admin role. */
-  updateStaff(staffId: string, patch: Partial<Omit<Staff, "id">>) {
-    if (!isAdmin()) return;
-    if (staffId === state.user && (patch.active === false || patch.role === "cashier")) return;
-    set({ staff: state.staff.map((x) => (x.id === staffId ? { ...x, ...patch } : x)) });
-  },
-  setSettings(patch: Partial<Settings>) {
-    if (!isAdmin()) return;
-    set({ settings: { ...state.settings, ...patch } });
-  },
-  /** Clears orders and goes back to the starting menu and stock. Staff and shop details stay. */
-  reset() {
-    if (!isAdmin()) return;
-    const { user, staff, settings } = state;
-    set({ ...fresh(), user, staff, settings });
-  },
+  stage: (orderId: string, stage: Stage) => change("pos_stage", { p_order: orderId, p_stage: stage }),
+  void: (orderId: string) => change("pos_void", { p_order: orderId }),
+  setPrice: (productId: string, size: Size, price: number) => change("pos_set_price", { p_product: productId, p_size: size, p_price: price }),
+  setAddonPrice: (addonId: string, price: number) => change("pos_set_addon_price", { p_addon: addonId, p_price: price }),
+  setAvailable: (productId: string, on: boolean) => change("pos_set_available", { p_product: productId, p_on: on }),
+  restock: (item: string, amount: number) => change("pos_restock", { p_item: item, p_amount: amount }),
+  setLow: (item: string, low: number) => change("pos_set_low", { p_item: item, p_low: low }),
+  addStaff: (s: { name: string; role: Role; pin: string }) => change("pos_add_staff", { p_name: s.name, p_role: s.role, p_pin: s.pin }),
+  updateStaff: (staffId: string, patch: Partial<{ name: string; role: Role; pin: string; active: boolean }>) =>
+    change("pos_update_staff", { p_staff: staffId, p_patch: patch }),
+  setSettings: (patch: Partial<Settings>) => change("pos_set_settings", { p_patch: patch }),
+  reset: () => change("pos_reset", { p_defaults: DEFAULTS }),
 };

@@ -109,6 +109,15 @@ export function Shell({
   const path = usePathname();
 
   if (!loaded) return <div className="pos h-dvh" />;
+  if (s.phase === "offline")
+    return (
+      <div className="pos grid h-dvh place-items-center p-6 text-center">
+        <div className="pos-panel max-w-[420px] rounded-[24px] p-8">
+          <p className="text-lg">The database isn&rsquo;t connected</p>
+          <p className="mt-2 text-[15px] text-ink-2">Add the Supabase URL and publishable key to .env.local, then restart the app.</p>
+        </div>
+      </div>
+    );
   const user = me(s);
   if (!user) return <Login />;
 
@@ -237,6 +246,12 @@ export function Shell({
       </main>
 
       {aside}
+
+      {s.notice && (
+        <div role="status" className="pos-dialog fixed bottom-5 left-1/2 z-[60] -translate-x-1/2 rounded-xl bg-ink px-4 py-3 text-[14px] text-white shadow-lg">
+          {s.notice}
+        </div>
+      )}
     </div>
   );
 }

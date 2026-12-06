@@ -2,9 +2,8 @@
 
 import Image from "next/image";
 import { useEffect, useState } from "react";
-import type { Staff } from "./data";
 import { IconChevron, IconClose } from "./icons";
-import { pos, roleName, usePos } from "./store";
+import { pos, roleName, usePos, type Staff } from "./store";
 
 const SHOW = ["ube-chiffon", "strawberry-cream", "classic-chiffon", "matcha-cream", "red-velvet-chiffon"];
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "del"];
@@ -12,7 +11,7 @@ const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "del"];
 export function Login() {
   const s = usePos();
   const [who, setWho] = useState<Staff | null>(null);
-  const staff = s.staff.filter((x) => x.active);
+  const staff = s.boot.staff;
 
   return (
     <div className="pos grid min-h-dvh place-items-center p-4">
@@ -31,9 +30,10 @@ export function Login() {
             />
           ))}
         </div>
-        <h1 className="text-center font-display text-[34px] leading-none font-extrabold tracking-tight">{s.settings.shop || "zeezty"}</h1>
+        <h1 className="text-center font-display text-[34px] leading-none font-extrabold tracking-tight">{s.boot.shop || "zeezty"}</h1>
 
-        {staff.length === 0 && s.staff.length === 0 ? (
+        {s.notice && <p className="mt-3 rounded-xl bg-pink/10 px-3 py-2 text-center text-[14px] pos-low">{s.notice}</p>}
+        {s.boot.needsSetup ? (
           <Setup />
         ) : who ? (
           <Pin who={who} back={() => setWho(null)} />
@@ -59,7 +59,6 @@ export function Login() {
                 </li>
               ))}
             </ul>
-            <p className="mt-6 text-center text-[13px] text-ink-2">Data is saved in this browser.</p>
           </>
         )}
       </div>
@@ -69,16 +68,21 @@ export function Login() {
 
 function Pin({ who, back }: { who: Staff; back: () => void }) {
   const [pin, setPin] = useState("");
-  const [wrong, setWrong] = useState(false);
+  const [wrong, setWrong] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const enter = (next: string) => {
-    setWrong(false);
-    if (next.length < 4) return setPin(next);
+  const enter = async (next: string) => {
+    if (busy) return;
+    setWrong("");
+    setPin(next);
+    if (next.length < 4) return;
     // four digits typed: try them
-    if (!pos.login(who.id, next)) {
-      setWrong(true);
-      setPin("");
-    }
+    setBusy(true);
+    const r = await pos.login(who.id, next);
+    setBusy(false);
+    if (r === "ok") return;
+    setPin("");
+    setWrong(r === "wrong" ? "Wrong PIN. Try again." : `Too many tries. Wait ${r.locked} seconds.`);
   };
   const press = (k: string) => k && enter(k === "del" ? pin.slice(0, -1) : (pin + k).slice(0, 4));
 
@@ -108,7 +112,7 @@ function Pin({ who, back }: { who: Staff; back: () => void }) {
           <span key={i} className={`h-3.5 w-3.5 rounded-full border transition-colors ${i < pin.length ? "border-deep bg-deep" : wrong ? "border-pink" : "border-line bg-white"}`} />
         ))}
       </div>
-      <p className={`mt-3 h-5 text-center text-[14px] ${wrong ? "pos-low" : "text-ink-2"}`}>{wrong ? "Wrong PIN. Try again." : ""}</p>
+      <p className={`mt-3 h-5 text-center text-[14px] ${wrong ? "pos-low" : "text-ink-2"}`}>{wrong || (busy ? "Checking…" : "")}</p>
       <div className="mx-auto mt-2 grid max-w-[280px] grid-cols-3 gap-2">
         {KEYS.map((k, i) =>
           k ? (
@@ -131,13 +135,17 @@ function Setup() {
   const [again, setAgain] = useState("");
   const mismatch = again.length === 4 && pin !== again;
   const ok = name.trim().length > 0 && pin.length === 4 && pin === again;
+  const [busy, setBusy] = useState(false);
   const digits = (v: string) => v.replace(/\D/g, "").slice(0, 4);
   return (
     <form
       className="mt-2"
       onSubmit={(e) => {
         e.preventDefault();
-        if (ok) pos.setup(name, pin);
+        if (ok && !busy) {
+          setBusy(true);
+          pos.setup(name, pin).finally(() => setBusy(false));
+        }
       }}
     >
       <p className="text-center text-ink-2">First time here. Create the admin account.</p>
@@ -166,8 +174,8 @@ function Setup() {
       <p className={`mt-2 h-5 text-[14px] ${mismatch ? "pos-low" : "text-ink-2"}`} aria-live="polite">
         {mismatch ? "The PINs don't match." : ""}
       </p>
-      <button type="submit" disabled={!ok} className="pos-go mt-2 h-12 w-full rounded-2xl text-[15px]">
-        Create admin and sign in
+      <button type="submit" disabled={!ok || busy} className="pos-go mt-2 h-12 w-full rounded-2xl text-[15px]">
+        {busy ? "Creating…" : "Create admin and sign in"}
       </button>
       <p className="mt-4 text-center text-[13px] text-ink-2">Add cashiers later on the Staff page.</p>
     </form>

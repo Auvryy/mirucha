@@ -127,9 +127,6 @@ export const INGREDIENTS: Ingredient[] = [
 
 export type Staff = { id: string; name: string; role: "cashier" | "owner"; pin: string; active: boolean };
 
-/** No built-in accounts: the first visit sets up the admin, who then adds staff. */
-export const STAFF: Staff[] = [];
-
 export type Settings = { shop: string; address: string; gcash: string; footer: string };
 export const SETTINGS: Settings = { shop: "zeezty", address: "", gcash: "", footer: "Thank you!" };
 

@@ -396,6 +396,7 @@ function Pay({ total, onClose, onPaid }: { total: number; onClose: () => void; o
   const [gcash, setGcash] = useState("");
   const [ref, setRef] = useState("");
   const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
   useEscape(true, onClose);
   const c = parseFloat(cash) || 0;
   const g = parseFloat(gcash) || 0;
@@ -408,9 +409,12 @@ function Pay({ total, onClose, onPaid }: { total: number; onClose: () => void; o
     const rest = Math.max(0, total - g);
     return [...new Set([rest, ...[100, 200, 500, 1000].filter((n) => n > rest)].slice(0, 4))];
   }, [total, g]);
-  const confirm = () => {
-    if (problem) return;
-    onPaid(pos.checkout({ cash: c, gcash: g, gcashRef: g > 0 ? ref.trim() : "", name }));
+  const confirm = async () => {
+    if (problem || busy) return;
+    setBusy(true);
+    const order = await pos.checkout({ cash: c, gcash: g, gcashRef: g > 0 ? ref.trim() : "", name });
+    setBusy(false);
+    if (order) onPaid(order);
   };
   const form = useRef<HTMLFormElement>(null);
 
@@ -495,8 +499,8 @@ function Pay({ total, onClose, onPaid }: { total: number; onClose: () => void; o
         <p className={`mt-3 h-5 text-[14px] ${problem && paid > 0 ? "pos-low" : "text-ink-2"}`} aria-live="polite">
           {paid > 0 ? problem : ""}
         </p>
-        <button type="submit" disabled={!!problem} className="pos-go mt-2 h-13 w-full rounded-2xl text-[16px]">
-          Confirm payment
+        <button type="submit" disabled={!!problem || busy} className="pos-go mt-2 h-13 w-full rounded-2xl text-[16px]">
+          {busy ? "Saving…" : "Confirm payment"}
         </button>
       </form>
     </div>

@@ -137,7 +137,7 @@ export function SettingsAdmin() {
           <section className="pos-card max-w-[560px] rounded-2xl p-5 sm:p-6">
             <h2 className="text-[16px]">Data</h2>
             <p className="mt-1 text-[14px] text-ink-2">
-              Everything is saved in this browser: {s.orders.length} {s.orders.length === 1 ? "order" : "orders"}, {s.staff.length} staff, prices and stock.
+              Saved in the database: {s.orders.length} {s.orders.length === 1 ? "order" : "orders"} in the last 15 days, {s.staff.length} staff, prices and stock.
             </p>
             {sure ? (
               <div className="mt-5 flex flex-wrap items-center gap-2 text-[14px]">

@@ -1,10 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import type { Staff } from "./data";
 import { IconPlus, IconUser, IconUsers } from "./icons";
 import { PanelItem, PanelSection, Shell } from "./Shell";
-import { isToday, pos, roleName, usePos } from "./store";
+import { isToday, pos, roleName, usePos, type Role, type Staff } from "./store";
 
 type View = "all" | "active" | "off";
 
@@ -41,8 +40,8 @@ export function StaffAdmin() {
 function Person({ x, self }: { x: Staff; self: boolean }) {
   const s = usePos();
   const [name, setName] = useState<string | null>(null);
-  const [pin, setPin] = useState<string | null>(null);
-  const [showPin, setShowPin] = useState(false);
+  const [pin, setPin] = useState("");
+  const [saved, setSaved] = useState(false);
   const today = s.orders.filter((o) => o.staff === x.id && o.status === "paid" && isToday(o.at)).length;
 
   return (
@@ -85,22 +84,22 @@ function Person({ x, self }: { x: Staff; self: boolean }) {
         ))}
       </div>
 
-      <label className="pos-slot flex h-10 w-[120px] items-center gap-1 rounded-lg px-3">
-        <span className="text-[13px] text-ink-2">PIN</span>
+      {/* PINs are never shown, only replaced */}
+      <label className="pos-slot flex h-10 w-[150px] items-center gap-1 rounded-lg px-3">
+        <span className="sr-only">New PIN for {x.name}, 4 digits</span>
         <input
           inputMode="numeric"
-          type={showPin || pin !== null ? "text" : "password"}
-          value={pin ?? x.pin}
-          onFocus={() => setShowPin(true)}
-          onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-          onBlur={() => {
-            if (pin?.length === 4) pos.updateStaff(x.id, { pin });
-            setPin(null);
-            setShowPin(false);
+          type="password"
+          autoComplete="new-password"
+          value={pin}
+          placeholder={saved ? "PIN changed" : "New PIN"}
+          onChange={(e) => (setPin(e.target.value.replace(/\D/g, "").slice(0, 4)), setSaved(false))}
+          onBlur={async () => {
+            if (pin.length === 4 && (await pos.updateStaff(x.id, { pin }))) setSaved(true);
+            setPin("");
           }}
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-          aria-label={`${x.name} PIN, 4 digits`}
-          className="num h-full w-full bg-transparent text-[15px] tracking-widest outline-none"
+          className="num h-full w-full bg-transparent text-[15px] tracking-widest outline-none placeholder:tracking-normal placeholder:text-ink-2/60"
         />
       </label>
 
@@ -123,7 +122,7 @@ function Person({ x, self }: { x: Staff; self: boolean }) {
 function AddPerson() {
   const [name, setName] = useState("");
   const [pin, setPin] = useState("");
-  const [role, setRole] = useState<Staff["role"]>("cashier");
+  const [role, setRole] = useState<Role>("cashier");
   const [done, setDone] = useState("");
   const ok = name.trim().length > 0 && pin.length === 4;
   return (
